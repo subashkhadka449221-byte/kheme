@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Love Chase ❤️</title>
+<style>
+  :root{
+    --pink:#ff4d8d;
+    --pink-dark:#c9366a;
+    --cream:#fff7fa;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{
+    margin:0; padding:0; width:100%; height:100%;
+    overflow:hidden;
+    background:#fff0f5;
+    font-family:'Trebuchet MS','Segoe UI',Verdana,sans-serif;
+    touch-action:manipulation;
+    user-select:none;
+    overscroll-behavior:none;
+  }
+  #wrap{
+    position:fixed; inset:0;
+    display:flex; align-items:center; justify-content:center;
+    background:linear-gradient(180deg,#ffd6e8 0%,#fff0f5 60%,#ffe1ee 100%);
+  }
+  #stage{
+    position:relative;
+    width:100%;
+    max-width:900px;
+    padding:0 12px;
+  }
+  #canvasHolder{
+    position:relative;
+    width:100%;
+    aspect-ratio:600 / 190;
+    background:var(--cream);
+    border-radius:14px;
+    overflow:hidden;
+    box-shadow:0 16px 44px rgba(201,54,106,0.28), inset 0 0 0 3px rgba(255,255,255,0.7);
+  }
+  canvas{
+    position:absolute; inset:0;
+    width:100%; height:100%;
+    display:block;
+    image-rendering:optimizeQuality;
+  }
+  #topbar{
+    display:flex; justify-content:space-between; align-items:center;
+    margin-bottom:8px;
+    padding:0 2px;
+  }
+  #gtitle{
+    font-weight:800;
+    color:#c9366a;
+    font-size:clamp(14px,2.6vw,20px);
+    text-shadow:0 1px 0 #fff;
+  }
+  #ctrlHint{
+    font-size:11px;
+    color:#a5688a;
+    text-align:right;
+    line-height:1.4;
+  }
+  @media (max-width:600px){ #ctrlHint{ display:none; } }
+  #duckBtn{
+    position:absolute;
+    right:14px; bottom:14px;
+    width:56px; height:56px;
+    border-radius:50%;
+    background:rgba(255,255,255,0.85);
+    border:2px solid var(--pink);
+    color:var(--pink-dark);
+    font-weight:800;
+    font-size:11px;
+    display:flex; align-items:center; justify-content:center;
+    z-index:8;
+    box-shadow:0 4px 10px rgba(0,0,0,0.15);
+    line-height:1.1;
+    text-align:center;
+  }
+  #duckBtn.active{ background:var(--pink); color:#fff; }
+  @media (min-width:601px){ #duckBtn{ display:none; } }
+</style>
+</head>
+<body>
+
+<div id="wrap">
+  <div id="stage">
+    <div id="topbar">
+      <div id="gtitle">Love Chase ❤️</div>
+      <div id="ctrlHint">Space/↑ jump · ↓ duck · P pause · R restart</div>
+    </div>
+    <div id="canvasHolder">
+      <canvas id="game"></canvas>
+      <div id="duckBtn">HOLD<br>DUCK</div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  // ============================================================
+  //  CANVAS SETUP — fixed internal resolution (like Chrome Dino's
+  //  600x150 canvas). All physics run in this fixed coordinate
+  //  space so gameplay feels identical on every screen size;
+  //  only CSS scales the canvas visually to fit the container.
+  // ============================================================
+  const GAME_W = 600;
+  const GAME_H = 190;
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const holder = document.getElementById('canvasHolder');
+  const duckBtn = document.getElementById('duckBtn');
+
+  let DPR = Math.min(window.devicePixelRatio || 1, 2);
+
+  function fitCanvas(){
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = GAME_W * DPR;
+    canvas.height = GAME_H * DPR;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+  }
+  window.addEventListener('resize', fitCanvas);
+  fitCanvas();
+
+  // ============================================================
+  //  GROUND / LAYOUT CONSTANTS
+  // ============================================================
+  const GROUND_Y = 150;           // y position of the ground line
+  const PLAYER_W = 40, PLAYER_H = 46;
+  const PLAYER_DUCK_W = 58, PLAYER_DUCK_H = 26;
+  const PLAYER_X = 45;
+
+  // Chrome-Dino-accurate physics constants (same numeric feel as
+  // the original offline game, adapted to our 600x190 space).
+  const GRAVITY = 0.6;
+  const JUMP_VELOCITY = -10.2;
+  const MS_PER_FRAME = 1000 / 60; // reference frame time (60fps)
+  const START_SPEED = 6;
+  const MAX_SPEED = 13;
+  const ACCELERATION = 0.0012;    // px/frame gained per frame
+
+  // ============================================================
+  //  GAME STATE
+  // ============================================================
+  let state = 'waiting';  // waiting | running | paused | gameover
+  let lastTime = 0;
+  let rafId = null;
+
+  let speed = START_SPEED;
+  let distanceRan = 0;    // raw distance accumulator (drives score)
+  let score = 0;
+  let best = Number(localStorage.getItem('loveChaseBest') || 0);
+
+  let runTime = 0;        // ms since run started (for anim timers)
+  let flashHi = false;
+  let flashTimer = 0;
+
+  // "Catch Sg" milestone — at CATCH_SCORE, Kheme finally closes the
+  // gap for a short celebration before the chase (comically) resumes.
+  const CATCH_SCORE = 1100;
+  let caught = false;
+  let catchAnimTime = 0;   // counts down while the catch cutscene plays
+  let heartBurstTime = 0;  // counts down while heart particles are shown
+
+  const player = {
+    x: PLAYER_X,
+    y: GROUND_Y - PLAYER_H,
+    w: PLAYER_W,
+    h: PLAYER_H,
+    vy: 0,
+    jumping: false,
+    ducking: false,
+    groundY: GROUND_Y - PLAYER_H,
+    legFrame: 0,
+    legTimer: 0
+  };
+
+  // Sg — purely decorative, always a bit ahead, never collides.
+  const sg = {
+    x: GAME_W * 0.62,
+    y: GROUND_Y - PLAYER_H,
+    w: PLAYER_W,
+    h: PLAYER_H,
+    bob: 0
+  };
+
+  // ============================================================
+  //  OBJECT POOLS — reuse fixed-size arrays instead of constantly
+  //  allocating/discarding objects, to reduce GC pressure.
+  // ============================================================
+  const MAX_OBSTACLES = 12;
+  const obstaclePool = [];
+  for (let i = 0; i < MAX_OBSTACLES; i++){
+    obstaclePool.push({ active:false, x:0, y:0, w:0, h:0, type:'', passed:false });
+  }
+  let distanceToNextObstacle = 0;
+
+  const MAX_CLOUDS = 6;
+  const cloudPool = [];
+  for (let i = 0; i < MAX_CLOUDS; i++){
+    cloudPool.push({ active:false, x:0, y:0, scale:1 });
+  }
+  let distanceToNextCloud = 0;
+
+  // ============================================================
+  //  INPUT — instant, no key-repeat bugs, no page scroll
+  // ============================================================
+  function requestJump(){
+    if (state === 'waiting' || state === 'gameover'){
+      startGame();
+      return;
+    }
+    if (state !== 'running') return;
+    if (!player.jumping){
+      player.jumping = true;
+      player.vy = player.ducking ? JUMP_VELOCITY * 0.85 : JUMP_VELOCITY;
+    }
+  }
+
+  function setDuck(on){
+    duckBtn.classList.toggle('active', on);
+    if (state !== 'running') return;
+    if (on && !player.jumping){
+      player.ducking = true;
+    } else if (!on){
+      player.ducking = false;
+    }
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' || e.code === 'ArrowUp'){
+      e.preventDefault();
+      if (e.repeat) return;      // ignore key-repeat entirely
+      requestJump();
+    } else if (e.code === 'ArrowDown'){
+      e.preventDefault();
+      if (!e.repeat) setDuck(true);
+    } else if (e.code === 'KeyP'){
+      e.preventDefault();
+      if (!e.repeat) togglePause();
+    } else if (e.code === 'KeyR'){
+      e.preventDefault();
+      if (!e.repeat) startGame();
+    }
+  }, { passive:false });
+
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'ArrowDown'){
+      setDuck(false);
+    }
+  });
+
+  // Touch / pointer: tap anywhere = jump. Duck button = hold to duck.
+  holder.addEventListener('pointerdown', (e) => {
+    if (e.target === duckBtn) return;
+    e.preventDefault();
+    requestJump();
+  }, { passive:false });
+
+  duckBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDuck(true);
+  }, { passive:false });
+  duckBtn.addEventListener('pointerup', (e) => { e.preventDefault(); setDuck(false); });
+  duckBtn.addEventListener('pointerleave', () => { setDuck(false); });
+  duckBtn.addEventListener('pointercancel', () => { setDuck(false); });
+
+  // ============================================================
+  //  RESET / START
+  // ============================================================
+  function resetRun(){
+    speed = START_SPEED;
+    distanceRan = 0;
+    score = 0;
+    runTime = 0;
+    flashHi = false;
+    flashTimer = 0;
+
+    player.y = GROUND_Y - PLAYER_H;
+    player.vy = 0;
+    player.jumping = false;
+    player.ducking = false;
+    player.legFrame = 0;
+    player.legTimer = 0;
+
+    sg.x = GAME_W * 0.62;
+    sg.bob = 0;
+
+    caught = false;
+    catchAnimTime = 0;
+    heartBurstTime = 0;
+
+    for (const o of obstaclePool) o.active = false;
+    distanceToNextObstacle = 220;
+
+    for (const c of cloudPool) c.active = false;
+    distanceToNextCloud = 40;
+    for (let i = 0; i < 3; i++) spawnCloud(true);
+  }
+
+  function startGame(){
+    resetRun();
+    state = 'running';
+    lastTime = performance.now();
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function togglePause(){
+    if (state === 'running'){
+      state = 'paused';
+    } else if (state === 'paused'){
+      state = 'running';
+      lastTime = performance.now();
+      rafId = requestAnimationFrame(loop);
+    }
+  }
+
+  function gameOver(){
+    state = 'gameover';
+    if (score > best){
+      best = score;
+      localStorage.setItem('loveChaseBest', String(best));
+    }
+  }
+
+  // ============================================================
+  //  SPAWNING
+  // ============================================================
+  function getFreeObstacle(){
+    for (const o of obstaclePool) if (!o.active) return o;
+    return null; // pool exhausted (shouldn't happen at MAX_OBSTACLES=12)
+  }
+
+  const GROUND_TYPES = ['heart', 'brokenheart', 'notes', 'thorn'];
+
+  function spawnObstacle(){
+    const o = getFreeObstacle();
+    if (!o) return;
+
+    // flying obstacles unlock once the player has some speed/score,
+    // mirroring how pterodactyls appear later in Chrome Dino
+    const canFly = score > 180;
+    const isFlying = canFly && Math.random() < 0.28;
+
+    if (isFlying){
+      o.type = 'kiss';
+      o.w = 34; o.h = 22;
+      // two possible heights: one forces a duck, one clears standing height
+      const lowFlight = Math.random() < 0.6;
+      o.y = lowFlight ? (GROUND_Y - PLAYER_H + 14) : (GROUND_Y - PLAYER_H - 34);
+    } else {
+      o.type = GROUND_TYPES[Math.floor(Math.random() * GROUND_TYPES.length)];
+      const big = Math.random() < 0.5;
+      o.w = big ? 30 : 22;
+      o.h = big ? 34 : 26;
+      o.y = GROUND_Y - o.h;
+    }
+
+    o.x = GAME_W + o.w;
+    o.passed = false;
+    o.active = true;
+
+    // Same spacing formula the real Chrome Dino uses:
+    //   minGap = obstacleWidth * speed + typeMinGap * gapCoefficient
+    //   maxGap = minGap * 1.5
+    // gapCoefficient is randomized 0.5–1.0 each spawn, just like the
+    // original, so gaps stay speed-fair but never feel identical.
+    const typeMinGap = isFlying ? 150 : 120;
+    const gapCoefficient = 0.5 + Math.random() * 0.5;
+    const minGap = Math.round(o.w * speed + typeMinGap * gapCoefficient);
+    const maxGap = Math.round(minGap * 1.5);
+    distanceToNextObstacle = minGap + Math.random() * (maxGap - minGap);
+  }
+
+  function spawnCloud(initial){
+    const c = cloudPool.find(c => !c.active);
+    if (!c) return;
+    c.active = true;
+    c.x = initial ? Math.random() * GAME_W : GAME_W + 20;
+    c.y = 20 + Math.random() * 55;
+    c.scale = 0.7 + Math.random() * 0.6;
+    distanceToNextCloud = 90 + Math.random() * 160;
+  }
+
+  // ============================================================
+  //  UPDATE — frame-normalized so behaviour is identical at any
+  //  device refresh rate. `frames` = how many 60fps-equivalent
+  //  frames elapsed this tick.
+  // ============================================================
+  function update(dt){
+    // clamp dt to avoid physics tunneling after a tab-switch/lag spike
+    if (dt > 42) dt = 42;
+    const frames = dt / MS_PER_FRAME;
+
+    runTime += dt;
+
+    // --- speed ramps up smoothly, no sudden jumps ---
+    speed = Math.min(MAX_SPEED, speed + ACCELERATION * frames);
+
+    // --- distance & score ---
+    distanceRan += speed * frames;
+    score = Math.floor(distanceRan * 0.025);
+    if (score > 0 && score % 100 === 0){
+      if (!flashHi){ flashHi = true; flashTimer = 500; }
+    }
+    if (flashTimer > 0){
+      flashTimer -= dt;
+      if (flashTimer <= 0) flashHi = false;
+    }
+
+    // --- the big moment: Kheme finally catches Sg at CATCH_SCORE ---
+    if (!caught && score >= CATCH_SCORE){
+      caught = true;
+      catchAnimTime = 2000;
+      heartBurstTime = 1400;
+      // clear the track ahead so nothing interrupts the celebration
+      distanceToNextObstacle = Math.max(distanceToNextObstacle, 280);
+    }
+    if (catchAnimTime > 0) catchAnimTime -= dt;
+    if (heartBurstTime > 0) heartBurstTime -= dt;
+
+    // --- player physics ---
+    if (player.jumping){
+      player.vy += GRAVITY * frames;
+      // fast-drop when ducking mid-air (only while falling, like real game)
+      if (player.ducking && player.vy > 0){
+        player.vy += GRAVITY * frames * 1.6;
+      }
+      player.y += player.vy * frames;
+
+      if (player.y >= player.groundY){
+        player.y = player.groundY;
+        player.vy = 0;
+        player.jumping = false;
+      }
+    } else {
+      player.y = player.groundY;
+    }
+
+    // running-leg animation at ~12fps, independent of game framerate
+    if (!player.jumping){
+      player.legTimer += dt;
+      if (player.legTimer > 1000/12){
+        player.legTimer = 0;
+        player.legFrame = 1 - player.legFrame;
+      }
+    }
+
+    // --- Sg: decorative, teasing, always drifting a bit ahead ---
+    sg.bob += dt * 0.01;
+    if (catchAnimTime > 0){
+      // the catch: she closes the gap and runs right beside him
+      const targetX = player.x + player.w + 12;
+      sg.x += (targetX - sg.x) * 0.09;
+    } else {
+      // before (and playfully again after) the catch, she stays teasingly ahead
+      const desiredX = GAME_W * 0.62 + Math.sin(distanceRan * 0.006) * 40;
+      sg.x += (desiredX - sg.x) * 0.03;
+    }
+
+    // --- obstacles ---
+    distanceToNextObstacle -= speed * frames;
+    if (distanceToNextObstacle <= 0) spawnObstacle();
+
+    const pHit = player.ducking && !player.jumping
+      ? { x: player.x + 6, y: GROUND_Y - PLAYER_DUCK_H + 4, w: PLAYER_DUCK_W - 14, h: PLAYER_DUCK_H - 6 }
+      : { x: player.x + 8, y: player.y + 5, w: player.w - 16, h: player.h - 8 };
+
+    for (const o of obstaclePool){
+      if (!o.active) continue;
+      o.x -= speed * frames;
+
+      const oHit = { x: o.x + 3, y: o.y + 3, w: o.w - 6, h: o.h - 6 };
+      if (rectsOverlap(pHit, oHit)){
+        gameOver();
+        return;
+      }
+
+      if (o.x + o.w < -10) o.active = false;
+    }
+
+    // --- clouds (slow parallax, no gameplay effect) ---
+    distanceToNextCloud -= speed * frames * 0.35;
+    if (distanceToNextCloud <= 0) spawnCloud(false);
+    for (const c of cloudPool){
+      if (!c.active) continue;
+      c.x -= speed * frames * 0.2;
+      if (c.x < -60) c.active = false;
+    }
+  }
+
+  function rectsOverlap(a, b){
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  // ============================================================
+  //  RENDER
+  // ============================================================
+  // Day/night cycle: smooth sine wave over distance, like Chrome
+  // Dino's periodic inversion, but blended instead of a hard flip.
+  function nightAmount(){
+    const period = 2400;
+    const t = (distanceRan % period) / period;
+    // spend more time in "day" than "night" for readability
+    const wave = Math.sin(t * Math.PI * 2 - Math.PI/2);
+    return Math.max(0, wave) ** 1.4; // 0 = full day, 1 = full night
+  }
+
+  function lerpColor(c1, c2, t){
+    const r = Math.round(c1[0] + (c2[0]-c1[0])*t);
+    const g = Math.round(c1[1] + (c2[1]-c1[1])*t);
+    const b = Math.round(c1[2] + (c2[2]-c1[2])*t);
+    return `rgb(${r},${g},${b})`;
+  }
+
+  const DAY_SKY = [255, 240, 245];
+  const NIGHT_SKY = [45, 24, 58];
+  const DAY_GROUND = [232, 143, 176];
+  const NIGHT_GROUND = [90, 55, 110];
+  const DAY_INK = [74, 30, 51];
+  const NIGHT_INK = [235, 220, 245];
+
+  function render(){
+    const n = state === 'waiting' ? 0 : nightAmount();
+    const sky = lerpColor(DAY_SKY, NIGHT_SKY, n);
+    const groundColor = lerpColor(DAY_GROUND, NIGHT_GROUND, n);
+    const ink = lerpColor(DAY_INK, NIGHT_INK, n);
+
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, GAME_W, GAME_H);
+
+    // stars at night
+    if (n > 0.15){
+      ctx.save();
+      ctx.globalAlpha = (n - 0.15) / 0.85;
+      ctx.fillStyle = '#ffffff';
+      for (let i = 0; i < 14; i++){
+        const sx = (i * 47 + (runTime*0.005)) % GAME_W;
+        const sy = 10 + (i * 13) % 70;
+        ctx.fillRect(sx, sy, 2, 2);
+      }
+      ctx.restore();
+    }
+
+    // clouds
+    ctx.fillStyle = state === 'waiting' ? 'rgba(255,255,255,0.7)' : `rgba(255,255,255,${0.75 - n*0.4})`;
+    for (const c of cloudPool){
+      if (!c.active) continue;
+      drawCloud(c.x, c.y, c.scale);
+    }
+
+    // ground
+    ctx.fillStyle = groundColor;
+    ctx.fillRect(0, GROUND_Y, GAME_W, GAME_H - GROUND_Y);
+    ctx.strokeStyle = ink;
+    ctx.globalAlpha = 0.5;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, GROUND_Y);
+    ctx.lineTo(GAME_W, GROUND_Y);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // scrolling ground texture dashes
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([14, 18]);
+    ctx.lineDashOffset = -(distanceRan % 32);
+    ctx.beginPath();
+    ctx.moveTo(0, GROUND_Y + 12);
+    ctx.lineTo(GAME_W, GROUND_Y + 12);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Sg (decorative, ahead of player)
+    drawSg();
+
+    // obstacles
+    for (const o of obstaclePool){
+      if (o.active) drawObstacle(o);
+    }
+
+    // player
+    drawKheme();
+
+    // catch celebration — hearts + banner when Kheme finally catches Sg
+    if (heartBurstTime > 0) drawHeartBurst();
+    if (catchAnimTime > 0) drawCatchBanner(ink);
+
+    // HUD: score, HI score — drawn on-canvas, Chrome-Dino style
+    drawHud(ink);
+
+    // waiting / paused / game-over overlays
+    if (state === 'waiting') drawWaitingOverlay(ink);
+    if (state === 'paused') drawPausedOverlay(ink);
+    if (state === 'gameover') drawGameOverOverlay(ink);
+  }
+
+  function drawHeartBurst(){
+    const t = 1 - Math.max(0, heartBurstTime) / 1400; // 0 -> 1 over the burst
+    const cx = player.x + player.w + 6;
+    const cy = player.y + player.h * 0.3;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - t);
+    const count = 8;
+    for (let i = 0; i < count; i++){
+      const angle = (i / count) * Math.PI * 2;
+      const dist = t * 46;
+      const hx = cx + Math.cos(angle) * dist;
+      const hy = cy + Math.sin(angle) * dist - t * 14;
+      drawHeartShape(hx, hy, 10 + (i % 3) * 2, '#ff4d8d');
+    }
+    ctx.restore();
+  }
+
+  function drawCatchBanner(ink){
+    const t = catchAnimTime / 2000;
+    ctx.save();
+    ctx.globalAlpha = t > 0.85 ? (1 - t) / 0.15 : (t < 0.15 ? t / 0.15 : 1);
+    ctx.fillStyle = ink;
+    ctx.textAlign = 'center';
+    ctx.font = "bold 20px 'Trebuchet MS', sans-serif";
+    ctx.fillText('He caught her! 💘', GAME_W / 2, GAME_H * 0.22);
+    ctx.font = "13px 'Trebuchet MS', sans-serif";
+    ctx.fillText('Score 1100 — Kheme finally reaches Sg!', GAME_W / 2, GAME_H * 0.22 + 20);
+    ctx.restore();
+  }
+
+  function drawCloud(x, y, s){
+    ctx.beginPath();
+    ctx.ellipse(x, y, 14*s, 7*s, 0, 0, Math.PI*2);
+    ctx.ellipse(x+12*s, y+2*s, 10*s, 6*s, 0, 0, Math.PI*2);
+    ctx.ellipse(x-11*s, y+3*s, 9*s, 5*s, 0, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  function drawHeartShape(cx, cy, size, color){
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(size/20, size/20);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, 6);
+    ctx.bezierCurveTo(0, 2, -6, -6, -12, 0);
+    ctx.bezierCurveTo(-18, 6, -8, 14, 0, 20);
+    ctx.bezierCurveTo(8, 14, 18, 6, 12, 0);
+    ctx.bezierCurveTo(6, -6, 0, 2, 0, 6);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function roundRect(x,y,w,h,r){
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    ctx.closePath();
+  }
+
+  function drawKheme(){
+    const ducking = player.ducking && !player.jumping;
+    const w = ducking ? PLAYER_DUCK_W : player.w;
+    const h = ducking ? PLAYER_DUCK_H : player.h;
+    const x = player.x;
+    const y = ducking ? (GROUND_Y - PLAYER_DUCK_H) : player.y;
+    const cx = x + w/2;
+
+    ctx.save();
+
+    // body
+    ctx.fillStyle = '#c9366a';
+    roundRect(x, y, w, h*0.62, w*0.22);
+    ctx.fill();
+
+    if (ducking){
+      // ducking silhouette: low, stretched, streamlined
+      ctx.fillStyle = '#ffd9a0';
+      ctx.beginPath();
+      ctx.ellipse(x + w*0.82, y + h*0.28, w*0.14, h*0.32, 0, 0, Math.PI*2);
+      ctx.fill();
+      drawHeartShape(cx, y + h*0.1, w*0.12, '#ff4d8d');
+    } else {
+      // head
+      ctx.fillStyle = '#ffd9a0';
+      ctx.beginPath();
+      ctx.arc(cx, y - h*0.02, w*0.34, 0, Math.PI*2);
+      ctx.fill();
+
+      // hair
+      ctx.fillStyle = '#3a2317';
+      ctx.beginPath();
+      ctx.arc(cx, y - h*0.12, w*0.36, Math.PI, Math.PI*2);
+      ctx.fill();
+
+      drawHeartShape(cx + w*0.02, y - h*0.18, w*0.14, '#ff4d8d');
+
+      // legs — two-frame run animation, ~12fps
+      ctx.strokeStyle = '#c9366a';
+      ctx.lineWidth = w*0.14;
+      ctx.lineCap = 'round';
+      const swing = player.jumping ? h*0.05 : (player.legFrame === 0 ? h*0.14 : -h*0.14);
+      ctx.beginPath();
+      ctx.moveTo(x + w*0.3, y + h*0.6);
+      ctx.lineTo(x + w*0.3 + swing, y + h*0.98);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x + w*0.7, y + h*0.6);
+      ctx.lineTo(x + w*0.7 - swing, y + h*0.98);
+      ctx.stroke();
+
+      // reaching arm
+      ctx.strokeStyle = '#ffd9a0';
+      ctx.lineWidth = w*0.1;
+      ctx.beginPath();
+      ctx.moveTo(x + w*0.75, y + h*0.2);
+      ctx.lineTo(x + w*1.05, y + h*0.12);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawSg(){
+    const bob = Math.sin(sg.bob) * sg.h*0.04;
+    const x = sg.x, y = sg.y, w = sg.w, h = sg.h;
+    const cx = x + w/2;
+    ctx.save();
+
+    ctx.fillStyle = '#5fb0a3';
+    roundRect(x, y+bob, w, h*0.62, w*0.22);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffe0b2';
+    ctx.beginPath();
+    ctx.arc(cx, y+bob - h*0.02, w*0.34, 0, Math.PI*2);
+    ctx.fill();
+
+    ctx.fillStyle = '#241a12';
+    ctx.beginPath();
+    ctx.moveTo(cx - w*0.36, y+bob - h*0.02);
+    ctx.quadraticCurveTo(x - w*0.35, y+bob + h*0.15, x - w*0.15, y+bob + h*0.35);
+    ctx.quadraticCurveTo(cx, y+bob + h*0.05, cx + w*0.36, y+bob - h*0.1);
+    ctx.quadraticCurveTo(cx, y+bob - h*0.32, cx - w*0.36, y+bob - h*0.02);
+    ctx.fill();
+
+    ctx.strokeStyle = '#5fb0a3';
+    ctx.lineWidth = w*0.14;
+    ctx.lineCap = 'round';
+    const swing = Math.sin(sg.bob + Math.PI) * h*0.12;
+    ctx.beginPath();
+    ctx.moveTo(x + w*0.3, y+bob + h*0.6);
+    ctx.lineTo(x + w*0.3 + swing, y + h*0.98);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x + w*0.7, y+bob + h*0.6);
+    ctx.lineTo(x + w*0.7 - swing, y + h*0.98);
+    ctx.stroke();
+
+    ctx.globalAlpha = 0.7;
+    drawHeartShape(x - w*0.15, y+bob + h*0.1, w*0.16, '#ffc857');
+    ctx.globalAlpha = 1;
+
+    ctx.restore();
+  }
+
+  function drawObstacle(o){
+    const cx = o.x + o.w/2;
+    ctx.save();
+    if (o.type === 'heart'){
+      drawHeartShape(cx, o.y + o.h*0.5, o.w*0.95, '#ff4d8d');
+    } else if (o.type === 'brokenheart'){
+      drawHeartShape(cx, o.y + o.h*0.5, o.w*0.95, '#b0475f');
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = Math.max(1.5, o.w*0.06);
+      ctx.beginPath();
+      ctx.moveTo(cx, o.y);
+      ctx.lineTo(cx - o.w*0.09, o.y + o.h*0.35);
+      ctx.lineTo(cx + o.w*0.07, o.y + o.h*0.55);
+      ctx.lineTo(cx - o.w*0.05, o.y + o.h*0.85);
+      ctx.stroke();
+    } else if (o.type === 'notes'){
+      ctx.fillStyle = '#fff2e0';
+      roundRect(o.x, o.y + o.h*0.3, o.w, o.h*0.7, o.w*0.1);
+      ctx.fill();
+      ctx.strokeStyle = '#e0a24a';
+      ctx.lineWidth = Math.max(1.5, o.w*0.06);
+      ctx.beginPath();
+      ctx.moveTo(o.x, o.y + o.h*0.3);
+      ctx.lineTo(cx, o.y + o.h*0.65);
+      ctx.lineTo(o.x + o.w, o.y + o.h*0.3);
+      ctx.stroke();
+      drawHeartShape(cx, o.y + o.h*0.1, o.w*0.4, '#ff4d8d');
+    } else if (o.type === 'thorn'){
+      ctx.strokeStyle = '#2f7d5c';
+      ctx.lineWidth = Math.max(2, o.w*0.14);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx, o.y + o.h);
+      ctx.lineTo(cx, o.y + o.h*0.3);
+      ctx.stroke();
+      ctx.lineWidth = Math.max(1.5, o.w*0.07);
+      ctx.beginPath();
+      ctx.moveTo(cx, o.y + o.h*0.55); ctx.lineTo(cx - o.w*0.32, o.y + o.h*0.45);
+      ctx.moveTo(cx, o.y + o.h*0.75); ctx.lineTo(cx + o.w*0.32, o.y + o.h*0.65);
+      ctx.stroke();
+      drawHeartShape(cx, o.y + o.h*0.15, o.w*0.55, '#e0426b');
+    } else if (o.type === 'kiss'){
+      // flying "kiss mark" obstacle — the duck-under threat
+      drawHeartShape(cx, o.y + o.h*0.5, o.w*0.55, '#ff85ac');
+      drawHeartShape(cx + o.w*0.32, o.y + o.h*0.3, o.w*0.35, '#ff85ac');
+      ctx.globalAlpha = 0.55;
+      drawHeartShape(cx - o.w*0.3, o.y + o.h*0.35, o.w*0.3, '#ff85ac');
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+  }
+
+  function drawHud(ink){
+    ctx.save();
+    ctx.textAlign = 'right';
+    ctx.fillStyle = ink;
+    ctx.font = "bold 14px 'Courier New', monospace";
+    const scoreStr = String(score).padStart(5, '0');
+    const bestStr = String(best).padStart(5, '0');
+    if (!(flashHi && Math.floor(runTime/120) % 2 === 0)){
+      ctx.fillText(scoreStr, GAME_W - 12, 22);
+    }
+    ctx.globalAlpha = 0.65;
+    ctx.font = "bold 12px 'Courier New', monospace";
+    ctx.fillText('HI ' + bestStr, GAME_W - 12, 38);
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  }
+
+  function drawWaitingOverlay(ink){
+    ctx.save();
+    ctx.fillStyle = ink;
+    ctx.textAlign = 'center';
+    ctx.font = "bold 20px 'Trebuchet MS', sans-serif";
+    ctx.fillText('Love Chase ❤️', GAME_W/2, GAME_H*0.32);
+    ctx.font = "13px 'Trebuchet MS', sans-serif";
+    ctx.fillText('Kheme runs forever, chasing Sg — always one step ahead.', GAME_W/2, GAME_H*0.32 + 20);
+    ctx.font = "bold 13px 'Trebuchet MS', sans-serif";
+    ctx.fillText('Press Space / Tap to start', GAME_W/2, GAME_H*0.32 + 42);
+    ctx.restore();
+  }
+
+  function drawPausedOverlay(ink){
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,247,250,0.55)';
+    ctx.fillRect(0,0,GAME_W,GAME_H);
+    ctx.fillStyle = ink;
+    ctx.textAlign = 'center';
+    ctx.font = "bold 20px 'Trebuchet MS', sans-serif";
+    ctx.fillText('⏸ Paused', GAME_W/2, GAME_H*0.45);
+    ctx.font = "12px 'Trebuchet MS', sans-serif";
+    ctx.fillText('Press P to resume', GAME_W/2, GAME_H*0.45 + 20);
+    ctx.restore();
+  }
+
+  function drawGameOverOverlay(ink){
+    ctx.save();
+    ctx.fillStyle = ink;
+    ctx.textAlign = 'center';
+    ctx.font = "bold 20px 'Trebuchet MS', sans-serif";
+    ctx.fillText('Caught by a Rose Bush 🥀', GAME_W/2, GAME_H*0.34);
+    ctx.font = "13px 'Trebuchet MS', sans-serif";
+    ctx.fillText('Sg is even further ahead now. Typical.', GAME_W/2, GAME_H*0.34 + 20);
+    ctx.font = "bold 13px 'Trebuchet MS', sans-serif";
+    ctx.fillText('Press Space / Tap to chase again', GAME_W/2, GAME_H*0.34 + 44);
+    ctx.restore();
+  }
+
+  // ============================================================
+  //  MAIN LOOP — requestAnimationFrame with delta-time scaling
+  // ============================================================
+  function loop(now){
+    let dt = now - lastTime;
+    lastTime = now;
+
+    if (state === 'running'){
+      update(dt);
+    }
+    render();
+
+    rafId = requestAnimationFrame(loop);
+  }
+
+  // initial idle frame + keep rendering the waiting screen so it's
+  // responsive to resizes even before the first game starts
+  function idleLoop(){
+    if (state === 'waiting' || state === 'paused' || state === 'gameover'){
+      render();
+    }
+    if (state !== 'running'){
+      requestAnimationFrame(idleLoop);
+    }
+  }
+  resetRun();
+  requestAnimationFrame(idleLoop);
+
+})();
+</script>
+
+</body>
+</html>
